@@ -14,6 +14,11 @@ interface Person {
   note: string | null;
 }
 
+// 用于编辑表单的扩展接口，包含临时字段
+interface EditPerson extends Partial<Person> {
+  _childrenString?: string;
+}
+
 interface FamilyData {
   meta: {
     familyName: string;
@@ -28,366 +33,999 @@ export default function Home() {
   const [personMap, setPersonMap] = useState<Map<string, Person>>(new Map());
   const [expandedPersons, setExpandedPersons] = useState<Set<string>>(new Set(['p001']));
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null);
-  const [generations, setGenerations] = useState<Map<number, Person[]>>(new Map());
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Person[]>([]);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editFormData, setEditFormData] = useState<EditPerson>({});
+  const [isAddingNode, setIsAddingNode] = useState(false);
+  const [newNodeForm, setNewNodeForm] = useState<{
+    name: string;
+    gender: "M" | "F";
+    birth: string;
+    death: string;
+    father: string | null;
+    mother: string | null;
+    spouse: string | null;
+    children: string;
+    note: string;
+    setAsParent?: string;
+  }>({
+    name: '',
+    gender: 'M',
+    birth: '',
+    death: '',
+    father: null,
+    mother: null,
+    spouse: null,
+    children: '',
+    note: '',
+    setAsParent: 'false'
+  });
 
-  // 搜索处理函数
-  const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const query = e.target.value;
-    setSearchQuery(query);
-    
-    if (!query.trim() || !familyData) {
-      setSearchResults([]);
-      return;
+  // 处理搜索
+  const handleSearch = (query: string) => {
+    if (!familyData) return;
+    const person = familyData.persons.find(p => p.name.includes(query) || p.id === query);
+    if (person) {
+      locatePerson(person.id);
     }
-    
-    // 搜索匹配的人物
-    const results = familyData.persons.filter(person => 
-      person.name.toLowerCase().includes(query.toLowerCase())
-    );
-    setSearchResults(results);
   };
 
-  // 定位到搜索结果节点
-  const locatePerson = (person: Person) => {
-    if (!personMap) return;
-    
-    // 展开人物的所有祖先节点
-    const ancestors = new Set<string>();
-    let current: Person | null = person;
-    
+  // 定位并展开人物
+  const locatePerson = (personId: string) => {
+    if (!familyData) return;
+    const person = familyData.persons.find(p => p.id === personId);
+    if (!person) return;
+
+    // 展开路径上的所有人物
+    const path = new Set<string>();
+    let current: Person | undefined = person;
     while (current) {
-      ancestors.add(current.id);
-      if (current.father) {
-        current = personMap.get(current.father) || null;
-      } else {
-        break;
-      }
+      path.add(current.id);
+      // 先检查current是否有father和mother，避免undefined检查
+      const fatherId: string | null = current.father;
+      const motherId: string | null = current.mother;
+      
+      const father: Person | undefined = fatherId ? familyData.persons.find(p => p.id === fatherId) : undefined;
+      const mother: Person | undefined = motherId ? familyData.persons.find(p => p.id === motherId) : undefined;
+      
+      if (!father && !mother) break;
+      current = father || mother;
     }
-    
-    // 更新展开状态和选中状态
-    setExpandedPersons(new Set([...expandedPersons, ...ancestors]));
+
+    setExpandedPersons(new Set(path));
     setSelectedPerson(person);
-    
-    // 滚动到选中的人物元素
-    setTimeout(() => {
-      const element = document.getElementById(`person-${person.id}`);
-      if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }, 100);
   };
 
-  // 加载JSON数据
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const res = await fetch('/data/family.json');
-        const data = await res.json();
+  // 加载数据
+  const loadData = async () => {
+    try {
+      // 首先检查localStorage中是否有数据
+      const localStorageData = localStorage.getItem('familyData');
+      
+      if (localStorageData) {
+        // 如果有，使用localStorage中的数据
+        const data = JSON.parse(localStorageData);
         setFamilyData(data);
         
-        // 创建人物索引
+        // 构建personMap
         const map = new Map<string, Person>();
-        data.persons.forEach((person: Person) => map.set(person.id, person));
+        data.persons.forEach((person: Person) => {
+          map.set(person.id, person);
+        });
         setPersonMap(map);
         
-        // 计算世代并分组
-        const genMap = calculateGenerations(data.persons);
-        setGenerations(genMap);
+        // 默认选择第一个人物
+        if (data.persons.length > 0) {
+          setSelectedPerson(data.persons[0]);
+        }
+      } else {
+        // 如果没有，从JSON文件加载
+        const response = await fetch('/data/family.json');
+        const data = await response.json();
+        setFamilyData(data);
         
-        // 默认选择根节点
-        const root = data.persons.find((p: Person) => p.father === null && p.mother === null);
-        if (root) setSelectedPerson(root);
-      } catch (error) {
-        console.error('数据加载过程中发生错误:', error);
+        // 构建personMap
+        const map = new Map<string, Person>();
+        data.persons.forEach((person: Person) => {
+          map.set(person.id, person);
+        });
+        setPersonMap(map);
+        
+        // 默认选择第一个人物
+        if (data.persons.length > 0) {
+          setSelectedPerson(data.persons[0]);
+        }
+        
+        // 将数据保存到localStorage
+        localStorage.setItem('familyData', JSON.stringify(data));
       }
+    } catch (error) {
+      console.error('Failed to load family data:', error);
     }
+  };
+
+  // 组件挂载时加载数据
+  useEffect(() => {
     loadData();
   }, []);
 
-  // 计算世代
-  const calculateGenerations = (persons: Person[]): Map<number, Person[]> => {
-    const genMap = new Map<number, Person[]>();
-    const map = new Map<string, Person>();
+
+
+  // 刷新数据函数
+  const handleRefreshData = () => {
+    // 清除localStorage中的数据，以便重新从JSON文件加载
+    localStorage.removeItem('familyData');
+    // 重新加载数据
+    loadData();
+  };
+
+  // 导出localStorage中的JSON数据
+  const exportData = () => {
+    // 添加调试信息
+    console.log('导出功能被调用');
     
-    // 首先创建映射
-    persons.forEach(p => map.set(p.id, p));
+    // 从localStorage获取数据
+    const dataStr = localStorage.getItem('familyData');
+    console.log('localStorage中的数据:', dataStr);
     
-    // 计算每个人的世代
-    const getGeneration = (person: Person): number => {
-      if (person.father === null && person.mother === null) return 1;
+    if (!dataStr) {
+      console.log('localStorage中没有数据');
+      alert('当前没有可导出的数据！');
+      return;
+    }
+    
+    try {
+      // 将JSON数据转换为Blob
+      const dataBlob = new Blob([dataStr], { type: 'application/json' });
+      console.log('创建的Blob对象:', dataBlob);
       
-      let fatherGen = 0;
-      let motherGen = 0;
+      // 创建下载链接
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(dataBlob);
+      link.download = `family_data_${new Date().toISOString().slice(0, 10)}.json`;
+      console.log('创建的下载链接:', link);
       
-      // 安全检查：确保父人物存在
-      if (person.father) {
-        const father = map.get(person.father);
-        if (father) {
-          fatherGen = getGeneration(father);
-        }
-      }
+      // 确保链接可见并添加到DOM
+      link.style.display = 'block';
+      document.body.appendChild(link);
       
-      // 安全检查：确保母人物存在
-      if (person.mother) {
-        const mother = map.get(person.mother);
-        if (mother) {
-          motherGen = getGeneration(mother);
-        }
-      }
+      // 模拟点击下载
+      link.click();
+      console.log('触发下载');
       
-      return Math.max(fatherGen, motherGen) + 1;
+      // 清理
+      setTimeout(() => {
+        document.body.removeChild(link);
+        URL.revokeObjectURL(link.href);
+        console.log('清理完成');
+      }, 100);
+    } catch (error) {
+      console.error('导出过程中发生错误:', error);
+      alert('导出失败，请查看控制台获取详细信息！');
+    }
+  };
+
+  // 处理表单输入变化
+  const handleFormChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target;
+    setEditFormData(prev => ({
+      ...prev,
+      [name]: value
+    }));
+  };
+
+  // 处理子女IDs输入变化
+  const handleChildrenChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value;
+    setEditFormData(prev => ({
+      ...prev,
+      _childrenString: value
+    }));
+  };
+
+  // 开始编辑
+  const startEditing = () => {
+    if (!selectedPerson) return;
+    
+    // 将children数组转换为逗号分隔的字符串
+    const childrenString = selectedPerson.children ? selectedPerson.children.join(', ') : '';
+    
+    setEditFormData({
+      ...selectedPerson,
+      _childrenString: childrenString
+    });
+    setIsEditing(true);
+  };
+
+  // 保存修改
+  const saveChanges = () => {
+    if (!familyData || !selectedPerson || !editFormData) return;
+    
+    // 将_childrenString转换为数组
+    const childrenArray = editFormData._childrenString 
+      ? editFormData._childrenString.split(',').map(id => id.trim()).filter(id => id) 
+      : null;
+    
+    // 创建更新后的人物数据
+    const updatedPerson: Person = {
+      ...selectedPerson,
+      ...editFormData,
+      children: childrenArray
     };
     
-    // 按世代分组
-    persons.forEach(person => {
-      try {
-        const gen = getGeneration(person);
-        if (!genMap.has(gen)) {
-          genMap.set(gen, []);
-        }
-        genMap.get(gen)!.push(person);
-      } catch (error) {
-        console.error(`计算人物 ${person.id} (${person.name}) 的世代时出错:`, error);
-        // 如果计算出错，默认放在第1代
-        if (!genMap.has(1)) {
-          genMap.set(1, []);
-        }
-        genMap.get(1)!.push(person);
+    // 更新家族数据
+    const updatedFamilyData: FamilyData = {
+      ...familyData,
+      persons: familyData.persons.map(person => 
+        person.id === selectedPerson.id ? updatedPerson : person
+      ),
+      meta: {
+        ...familyData.meta,
+        updatedAt: new Date().toISOString()
       }
+    };
+    
+    // 保存到localStorage并更新状态
+    localStorage.setItem('familyData', JSON.stringify(updatedFamilyData));
+    setFamilyData(updatedFamilyData);
+    setSelectedPerson(updatedPerson);
+    
+    // 更新personMap
+    const updatedPersonMap = new Map(personMap);
+    updatedPersonMap.set(selectedPerson.id, updatedPerson);
+    setPersonMap(updatedPersonMap);
+    
+    // 退出编辑模式
+    setIsEditing(false);
+    alert('修改已保存!');
+  };
+
+  // 取消编辑
+  const cancelEditing = () => {
+    setIsEditing(false);
+    setEditFormData({});
+  };
+
+  // 处理添加节点表单变化
+  const handleNewNodeFormChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target;
+    setNewNodeForm(prev => ({
+      ...prev,
+      [name]: value
+    }));
+  };
+
+  // 处理添加节点
+  const handleAddNode = () => {
+    if (!familyData || !selectedPerson) return;
+    
+    // 生成新节点ID
+    const maxId = familyData.persons.reduce((max, person) => {
+      const idNum = parseInt(person.id.slice(1));
+      return idNum > max ? idNum : max;
+    }, 0);
+    const newId = `p${String(maxId + 1).padStart(3, '0')}`;
+    
+    // 解析子女IDs
+    const children = newNodeForm.children.trim() ? newNodeForm.children.split(',').map(id => id.trim()).filter(id => id) : null;
+    
+    // 检查是否需要将新节点设为父节点
+    const isParent = newNodeForm.setAsParent === 'true';
+    
+    // 创建新节点
+    const newPerson: Person = {
+      id: newId,
+      name: newNodeForm.name.trim(),
+      gender: newNodeForm.gender,
+      birth: newNodeForm.birth.trim() || null,
+      death: newNodeForm.death.trim() || null,
+      father: isParent ? null : newNodeForm.father,
+      mother: isParent ? null : newNodeForm.mother,
+      spouse: newNodeForm.spouse,
+      children: isParent ? [selectedPerson.id] : children, // 如果是父节点，将当前选中节点设为子节点
+      note: newNodeForm.note.trim() || null
+    };
+    
+    // 创建初始更新的家族数据，包含新节点
+    const tempFamilyData: FamilyData = {
+      ...familyData,
+      persons: [...familyData.persons, newPerson],
+      meta: {
+        ...familyData.meta,
+        updatedAt: new Date().toISOString()
+      }
+    };
+    
+    // 更新家族数据
+    const updatedFamilyData: FamilyData = {
+      ...tempFamilyData,
+      persons: tempFamilyData.persons.map(p => {
+        // 如果是父节点关系，更新当前选中节点的父母信息
+        if (isParent && p.id === selectedPerson.id) {
+          // 根据新节点的性别设置父或母
+          if (newPerson.gender === 'M') {
+            return { ...p, father: newId };
+          } else {
+            return { ...p, mother: newId };
+          }
+        }
+        // 如果是子节点关系，更新当前选中节点的子女列表
+        if (!isParent && p.id === selectedPerson.id) {
+          return {
+            ...p,
+            children: p.children ? [...p.children, newId] : [newId]
+          };
+        }
+        return p;
+      })
+    };
+    
+    // 保存到localStorage并更新状态
+    localStorage.setItem('familyData', JSON.stringify(updatedFamilyData));
+    setFamilyData(updatedFamilyData);
+    
+    // 更新personMap
+    const updatedPersonMap = new Map(personMap);
+    updatedPersonMap.set(newId, newPerson);
+    
+    // 更新当前选中节点在personMap中的信息
+    const updatedSelectedPerson = updatedFamilyData.persons.find(p => p.id === selectedPerson.id);
+    if (updatedSelectedPerson) {
+      updatedPersonMap.set(selectedPerson.id, updatedSelectedPerson);
+    }
+    
+    setPersonMap(updatedPersonMap);
+    
+    // 重置表单并关闭添加模式
+    setNewNodeForm({
+      name: '',
+      gender: 'M',
+      birth: '',
+      death: '',
+      father: null,
+      mother: null,
+      spouse: null,
+      children: '',
+      note: '',
+      setAsParent: 'false'
+    });
+    setIsAddingNode(false);
+    
+    // 展开新添加的节点和其父节点
+    setExpandedPersons(prev => {
+      const newExpanded = new Set(prev);
+      newExpanded.add(newId);
+      newExpanded.add(selectedPerson.id);
+      return newExpanded;
     });
     
-    return genMap;
+    // 更新选中节点为新添加的节点
+    setSelectedPerson(newPerson);
   };
 
-  // 处理人物点击
-  const handlePersonClick = (person: Person) => {
-    setSelectedPerson(person);
-    toggleExpand(person.id);
+  // 取消添加节点
+  const cancelAddingNode = () => {
+    setNewNodeForm({
+      name: '',
+      gender: 'M',
+      birth: '',
+      death: '',
+      father: null,
+      mother: null,
+      spouse: null,
+      children: '',
+      note: '',
+      setAsParent: 'false'
+    });
+    setIsAddingNode(false);
   };
 
-  // 切换展开/折叠
-  const toggleExpand = (personId: string) => {
-    const newExpanded = new Set(expandedPersons);
-    if (newExpanded.has(personId)) {
-      newExpanded.delete(personId);
-    } else {
-      newExpanded.add(personId);
+  // 获取子女列表
+  const getChildren = (personId: string) => {
+    if (!familyData) return [];
+    return familyData.persons.filter(person => 
+      person.father === personId || person.mother === personId
+    );
+  };
+
+  // 递归获取所有需要删除的节点ID（包括目标节点及其所有后代）
+  const getNodesToDelete = (personId: string): string[] => {
+    const nodesToDelete: string[] = [personId];
+    
+    // 获取该节点的所有直接子节点
+    const children = getChildren(personId);
+    
+    // 递归获取子节点的所有后代
+    children.forEach(child => {
+      nodesToDelete.push(...getNodesToDelete(child.id));
+    });
+    
+    return nodesToDelete;
+  };
+
+  // 删除节点功能
+  const handleDeleteNode = () => {
+    if (!familyData || !selectedPerson) return;
+    
+    // 确认用户是否真的要删除
+    if (!window.confirm('确定要删除该节点及其所有子节点吗？此操作不可恢复！')) {
+      return;
     }
-    setExpandedPersons(newExpanded);
+    
+    try {
+      // 获取所有需要删除的节点ID
+      const nodesToDelete = getNodesToDelete(selectedPerson.id);
+      console.log('需要删除的节点:', nodesToDelete);
+      
+      // 更新家族数据
+      const updatedFamilyData: FamilyData = {
+        ...familyData,
+        // 过滤掉需要删除的节点
+        persons: familyData.persons.filter(person => !nodesToDelete.includes(person.id)),
+        // 更新最后更新时间
+        meta: {
+          ...familyData.meta,
+          updatedAt: new Date().toISOString()
+        }
+      };
+      
+      // 更新剩余节点的父节点信息
+      const finalFamilyData: FamilyData = {
+        ...updatedFamilyData,
+        persons: updatedFamilyData.persons.map(person => {
+          // 如果该节点的父亲或母亲在删除列表中，将其设为null
+          const updatedPerson = {
+            ...person,
+            father: nodesToDelete.includes(person.father || '') ? null : person.father,
+            mother: nodesToDelete.includes(person.mother || '') ? null : person.mother
+          };
+          return updatedPerson;
+        })
+      };
+      
+      // 更新状态
+      setFamilyData(finalFamilyData);
+      setPersonMap(new Map(finalFamilyData.persons.map(person => [person.id, person])));
+      
+      // 如果删除的是当前选中的节点，取消选中
+      if (nodesToDelete.includes(selectedPerson.id)) {
+        setSelectedPerson(null);
+      }
+      
+      // 保存到localStorage
+      localStorage.setItem('familyData', JSON.stringify(finalFamilyData));
+      
+      alert('节点及其子节点已成功删除！');
+    } catch (error) {
+      console.error('删除节点时发生错误:', error);
+      alert('删除失败，请查看控制台获取详细信息！');
+    }
   };
 
-  // 获取人物的子节点
-  const getChildren = (person: Person): Person[] => {
-    if (!person.children) return [];
-    return person.children
-      .map(childId => personMap.get(childId))
-      .filter((child): child is Person => child !== undefined);
-  };
+  // 递归渲染家谱树
+  const renderFamilyTree = (personId: string, level: number = 0) => {
+    const person = personMap.get(personId);
+    if (!person) return null;
 
-  // 渲染家谱树
-  const renderTree = (person: Person, level: number = 1) => {
-    const children = getChildren(person);
-    const isExpanded = expandedPersons.has(person.id);
-    const hasChildren = children.length > 0;
+    const children = getChildren(personId);
+    const isExpanded = expandedPersons.has(personId);
 
     return (
-      <div key={person.id} className="mb-2">
-        <div 
-          id={`person-${person.id}`}
-          className={`flex items-center cursor-pointer p-2 rounded-md transition-colors ${selectedPerson?.id === person.id ? 'bg-blue-50 dark:bg-blue-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-800'}`}
-          onClick={() => handlePersonClick(person)}
+      <div key={personId} className="pl-4">
+        <div
+          className={`flex items-center p-2 mb-1 rounded cursor-pointer transition-colors ${selectedPerson?.id === personId ? 'bg-blue-100 dark:bg-blue-900' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
+          style={{ marginLeft: `${level * 20}px` }}
+          onClick={() => setSelectedPerson(person)}
         >
-          <div className="w-4 h-4 mr-2 flex items-center justify-center">
-            {hasChildren && (
-              <span className="text-sm">{isExpanded ? '▼' : '▶'}</span>
+          {/* 展开/折叠按钮 */}
+          {children.length > 0 && (
+            <span
+              className="mr-2 text-gray-500"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpandedPersons(prev => {
+                  const newSet = new Set(prev);
+                  if (newSet.has(personId)) {
+                    newSet.delete(personId);
+                  } else {
+                    newSet.add(personId);
+                  }
+                  return newSet;
+                });
+              }}
+            >
+              {isExpanded ? '▼' : '▶'}
+            </span>
+          )}
+          {/* 人物信息 */}
+          <div>
+            <span className="font-medium">{person.name}</span>
+            <span className="ml-2 text-sm text-gray-500">
+              {person.gender === 'M' ? '男' : '女'}
+            </span>
+            {person.birth && (
+              <span className="ml-2 text-sm text-gray-500">{person.birth}年生</span>
             )}
-            {!hasChildren && <span className="w-4"></span>}
-          </div>
-          <div className="ml-4" style={{ marginLeft: `${(level - 1) * 24}px` }}>
-            <div className="flex flex-col">
-              <span className="font-medium">{person.name}</span>
-              <span className="text-xs text-gray-500">
-                {person.birth} {person.death ? `–${person.death}` : ''}
-              </span>
-            </div>
+            {person.death && (
+              <span className="ml-1 text-sm text-gray-500">-{person.death}年卒</span>
+            )}
           </div>
         </div>
-        
-        {isExpanded && hasChildren && (
-          <div className="ml-4">
-            {children.map(child => renderTree(child, level + 1))}
+
+        {/* 渲染子女 */}
+        {isExpanded && children.length > 0 && (
+          <div>
+            {children.map(child => renderFamilyTree(child.id, level + 1))}
           </div>
         )}
       </div>
     );
   };
 
-  // 获取配偶信息
-  // 不再需要getSpouses函数，因为spouse直接是字符串
-
-  if (!familyData) {
-    return <div className="flex items-center justify-center min-h-screen">加载中...</div>;
-  }
-
-  // 找到根节点
-  const rootPersons = familyData.persons.filter(p => p.father === null && p.mother === null);
+  // 当选中节点变化时，自动设置新节点表单的父节点信息
+  useEffect(() => {
+    if (selectedPerson) {
+      setNewNodeForm(prev => ({
+        ...prev,
+        father: prev.father || selectedPerson.id,
+        mother: prev.mother || selectedPerson.id
+      }));
+    }
+  }, [selectedPerson]);
 
   return (
-    <div className="flex min-h-screen bg-zinc-50 dark:bg-black font-sans">
-      <main className="flex w-full max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
-        {/* 左侧：家谱树 */}
-        <div className="w-1/2 pr-8 border-r border-gray-200 dark:border-gray-800">
-          <div className="mb-6">
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white">{familyData.meta.familyName}</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              祖籍：{familyData.meta.origin} | 更新日期：{familyData.meta.updatedAt}
-            </p>
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-800 text-gray-900 dark:text-gray-100">
+      <div className="container mx-auto px-4 py-8">
+        <header className="mb-8">
+          <div className="flex justify-between items-center mb-2">
+            <h1 className="text-4xl font-bold">家谱树</h1>
+            <div className="flex gap-2">
+              <button
+                onClick={handleRefreshData}
+                className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-red-600 hover:bg-red-700"
+              >
+                刷新数据
+              </button>
+              <button
+                onClick={exportData}
+                className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700"
+              >
+                导出数据
+              </button>
+            </div>
           </div>
-          
-          {/* 搜索框 */}
-          <div className="mb-4">
-            <div className="relative">
+          {familyData && (
+            <div className="text-center text-gray-600 dark:text-gray-400">
+              <p>{familyData.meta.familyName}</p>
+              <p>祖籍: {familyData.meta.origin}</p>
+              <p>最后更新: {new Date(familyData.meta.updatedAt).toLocaleString()}</p>
+            </div>
+          )}
+        </header>
+
+        <div className="flex flex-col md:flex-row gap-8">
+          {/* 左侧家谱树 */}
+          <div className="md:w-1/2 bg-white dark:bg-gray-800 rounded-lg shadow-md p-4">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-2xl font-bold">家族成员</h2>
               <input
                 type="text"
-                placeholder="搜索家族成员..."
-                value={searchQuery}
-                onChange={handleSearch}
-                className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-800 dark:text-white"
+                placeholder="搜索姓名或ID"
+                className="px-3 py-1 border border-gray-300 rounded-md dark:bg-gray-700 dark:border-gray-600"
+                onChange={(e) => handleSearch(e.target.value)}
               />
-              {searchResults.length > 0 && (
-                <div className="absolute z-10 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-md shadow-lg max-h-60 overflow-y-auto">
-                  {searchResults.map(result => (
-                    <div
-                      key={result.id}
-                      className="px-4 py-2 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 flex justify-between items-center"
-                      onClick={() => {
-                        locatePerson(result);
-                        setSearchQuery('');
-                        setSearchResults([]);
-                      }}
-                    >
-                      <div>
-                        <span className="font-medium">{result.name}</span>
-                        <span className="text-xs text-gray-500 dark:text-gray-400 ml-2">
-                          {result.birth} {result.death ? `–${result.death}` : ''}
-                        </span>
-                      </div>
-                      <span className="text-xs text-gray-400 dark:text-gray-500">点击定位</span>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
-          </div>
-          
-          <div className="bg-white dark:bg-gray-900 rounded-lg shadow-sm p-4">
-            <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">世代家谱树</h2>
-            <div className="overflow-y-auto max-h-[600px]">
-              {rootPersons.map(root => renderTree(root))}
-            </div>
-          </div>
-        </div>
-
-        {/* 右侧：人物详情 */}
-        <div className="w-1/2 pl-8">
-          <div className="bg-white dark:bg-gray-900 rounded-lg shadow-sm p-6">
-            <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-white">人物详情</h2>
-            
-            {selectedPerson ? (
-              <div className="space-y-4">
-                <div>
-                  <h3 className="text-2xl font-bold text-gray-900 dark:text-white">{selectedPerson.name}</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">
-                    {selectedPerson.gender === 'M' ? '男性' : '女性'}
-                  </p>
-                </div>
-                
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400">出生日期</h4>
-                    <p className="text-gray-900 dark:text-white">{selectedPerson.birth || '未知'}</p>
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400">逝世日期</h4>
-                    <p className="text-gray-900 dark:text-white">{selectedPerson.death || '在世'}</p>
-                  </div>
-                </div>
-                
-                {selectedPerson.note && (
-                  <div>
-                    <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400">备注</h4>
-                    <p className="text-gray-900 dark:text-white">{selectedPerson.note}</p>
-                  </div>
-                )}
-                
-                {/* 父母信息 */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-2">父母</h4>
-                  <div className="flex gap-4">
-                    {selectedPerson.father && personMap.get(selectedPerson.father) && (
-                      <div 
-                        className="cursor-pointer text-blue-600 dark:text-blue-400 hover:underline"
-                        onClick={() => handlePersonClick(personMap.get(selectedPerson.father)!)}
-                      >
-                        {personMap.get(selectedPerson.father)?.name}
-                      </div>
-                    )}
-                    {selectedPerson.mother && personMap.get(selectedPerson.mother) && (
-                      <div 
-                        className="cursor-pointer text-blue-600 dark:text-blue-400 hover:underline"
-                        onClick={() => handlePersonClick(personMap.get(selectedPerson.mother)!)}
-                      >
-                        {personMap.get(selectedPerson.mother)?.name}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                
-                {/* 配偶信息 */}
-                {selectedPerson.spouse && (
-                  <div>
-                    <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-2">配偶</h4>
-                    <div className="flex gap-4">
-                      <div className="text-gray-900 dark:text-white">
-                        {selectedPerson.spouse}
-                      </div>
-                    </div>
-                  </div>
-                )}
-                
-                {/* 子女信息 */}
-                {(() => {
-                  const children = getChildren(selectedPerson);
-                  if (children.length > 0) {
-                    return (
-                      <div>
-                        <h4 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-2">子女</h4>
-                        <div className="flex flex-wrap gap-4">
-                          {children.map(child => (
-                            <div 
-                              key={child.id}
-                              className="cursor-pointer text-blue-600 dark:text-blue-400 hover:underline"
-                              onClick={() => handlePersonClick(child)}
-                            >
-                              {child.name}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  }
-                })()}
+            {familyData && familyData.persons.length > 0 ? (
+              <div className="max-h-[calc(100vh-250px)] overflow-y-auto">
+                {renderFamilyTree(familyData.persons[0].id)}
               </div>
             ) : (
-              <div className="text-gray-500 dark:text-gray-400">
+              <div className="text-center py-8 text-gray-500">
+                暂无家族成员数据
+              </div>
+            )}
+          </div>
+
+          {/* 右侧详细信息和编辑区域 */}
+          <div className="md:w-1/2 bg-white dark:bg-gray-800 rounded-lg shadow-md p-4">
+            {selectedPerson ? (
+              <div>
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-2xl font-bold">详细信息</h2>
+                  <div className="flex space-x-2">
+                    <button
+                      onClick={startEditing}
+                      className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      onClick={handleDeleteNode}
+                      className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-red-600 hover:bg-red-700"
+                    >
+                      删除节点
+                    </button>
+                    <button
+                      onClick={() => setIsAddingNode(!isAddingNode)}
+                      className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700"
+                    >
+                      {isAddingNode ? '取消添加' : '添加节点'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 添加节点表单 */}
+                {isAddingNode && (
+                  <div className="mt-4 p-4 border border-gray-300 rounded-md">
+                    <h3 className="text-lg font-medium mb-4">添加新节点</h3>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">姓名</label>
+                        <input
+                          type="text"
+                          name="name"
+                          value={newNodeForm.name}
+                          onChange={handleNewNodeFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">性别</label>
+                        <select
+                          name="gender"
+                          value={newNodeForm.gender}
+                          onChange={handleNewNodeFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                        >
+                          <option value="M">男</option>
+                          <option value="F">女</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">出生年份</label>
+                        <input
+                          type="text"
+                          name="birth"
+                          value={newNodeForm.birth}
+                          onChange={handleNewNodeFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">去世年份</label>
+                        <input
+                          type="text"
+                          name="death"
+                          value={newNodeForm.death}
+                          onChange={handleNewNodeFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">子女IDs (逗号分隔)</label>
+                        <input
+                          type="text"
+                          name="children"
+                          value={newNodeForm.children}
+                          onChange={handleNewNodeFormChange}
+                          placeholder="如：p003, p004"
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                        />
+                      </div>
+                      {selectedPerson && !selectedPerson.father && !selectedPerson.mother && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">将新节点设为父节点</label>
+                          <select
+                            name="setAsParent"
+                            value={newNodeForm.setAsParent || 'false'}
+                            onChange={handleNewNodeFormChange}
+                            className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                          >
+                            <option value="false">否</option>
+                            <option value="true">是</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                    <div className="mt-4">
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">备注</label>
+                      <textarea
+                        name="note"
+                        value={newNodeForm.note}
+                        onChange={handleNewNodeFormChange}
+                        rows={3}
+                        className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2"
+                      ></textarea>
+                    </div>
+                    <div className="mt-4">
+                      <button
+                        onClick={handleAddNode}
+                        className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700"
+                      >
+                        确定添加
+                      </button>
+                      <button
+                        onClick={cancelAddingNode}
+                        className="ml-2 px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 人物信息展示 */}
+                {!isEditing && (
+                  <div className="mt-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">ID</label>
+                        <p className="mt-1">{selectedPerson.id}</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">姓名</label>
+                        <p className="mt-1">{selectedPerson.name}</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">性别</label>
+                        <p className="mt-1">{selectedPerson.gender === 'M' ? '男' : '女'}</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">出生年份</label>
+                        <p className="mt-1">{selectedPerson.birth || '未知'}</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">去世年份</label>
+                        <p className="mt-1">{selectedPerson.death || '未知'}</p>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">配偶</label>
+                        <p className="mt-1">
+                          {selectedPerson.spouse ? (
+                            <span
+                              className="text-blue-600 cursor-pointer hover:underline"
+                              onClick={() => locatePerson(selectedPerson.spouse!)}
+                            >
+                              {personMap.get(selectedPerson.spouse)?.name || selectedPerson.spouse}
+                            </span>
+                          ) : (
+                            '未知'
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 父母信息 */}
+                    <div className="mt-4">
+                      <h3 className="text-lg font-bold mb-2">父母信息</h3>
+                      <div className="grid grid-cols-2 gap-4">
+                        {(function () {
+                          const fatherId = selectedPerson.father;
+                          const father = fatherId ? personMap.get(fatherId) : null;
+                          return (
+                            <div>
+                              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">父亲</label>
+                              <p className="mt-1">
+                                {father ? (
+                                  <span
+                                    className="text-blue-600 cursor-pointer hover:underline"
+                                    onClick={() => locatePerson(fatherId!)}
+                                  >
+                                    {father.name} (ID: {father.id})
+                                  </span>
+                                ) : (
+                                  '未知'
+                                )}
+                              </p>
+                            </div>
+                          );
+                        })()}
+
+                        {(function () {
+                          const motherId = selectedPerson.mother;
+                          const mother = motherId ? personMap.get(motherId) : null;
+                          return (
+                            <div>
+                              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">母亲</label>
+                              <p className="mt-1">
+                                {mother ? (
+                                  <span
+                                    className="text-blue-600 cursor-pointer hover:underline"
+                                    onClick={() => locatePerson(motherId!)}
+                                  >
+                                    {mother.name} (ID: {mother.id})
+                                  </span>
+                                ) : (
+                                  '未知'
+                                )}
+                              </p>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    {/* 备注信息 */}
+                    {selectedPerson.note && (
+                      <div className="mt-4">
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">备注</label>
+                        <p className="mt-1 p-2 bg-gray-100 dark:bg-gray-700 rounded">{selectedPerson.note}</p>
+                      </div>
+                    )}
+
+                    {/* 子女信息 */}
+                    <div className="mt-4">
+                      <h3 className="text-lg font-bold mb-2">子女信息</h3>
+                      <div className="grid grid-cols-2 gap-4">
+                        {(() => {
+                          const children = getChildren(selectedPerson.id);
+                          if (children.length === 0) {
+                            return (
+                              <div className="col-span-2">
+                                <p className="text-gray-500">暂无子女信息</p>
+                              </div>
+                            );
+                          }
+                          return children.map((child) => (
+                            <div key={child.id}>
+                              <p className="mt-1">
+                                <span
+                                  className="text-blue-600 cursor-pointer hover:underline"
+                                  onClick={() => locatePerson(child.id)}
+                                >
+                                  {child.name} (ID: {child.id})
+                                </span>
+                                <span className="ml-2 text-sm text-gray-500">
+                                  {child.gender === 'M' ? '男' : '女'}
+                                </span>
+                              </p>
+                            </div>
+                          ));
+                        })()}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 编辑表单 */}
+                {isEditing && (
+                  <div className="mt-4 p-4 border border-gray-300 rounded-md">
+                    <h3 className="text-lg font-medium mb-4">编辑人物信息</h3>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">ID</label>
+                        <input
+                          type="text"
+                          name="id"
+                          value={editFormData.id || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                          disabled
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">姓名</label>
+                        <input
+                          type="text"
+                          name="name"
+                          value={editFormData.name || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">性别</label>
+                        <select
+                          name="gender"
+                          value={editFormData.gender || 'M'}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        >
+                          <option value="M">男</option>
+                          <option value="F">女</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">出生年份</label>
+                        <input
+                          type="text"
+                          name="birth"
+                          value={editFormData.birth || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">去世年份</label>
+                        <input
+                          type="text"
+                          name="death"
+                          value={editFormData.death || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">配偶ID</label>
+                        <input
+                          type="text"
+                          name="spouse"
+                          value={editFormData.spouse || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">父亲ID</label>
+                        <input
+                          type="text"
+                          name="father"
+                          value={editFormData.father || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">母亲ID</label>
+                        <input
+                          type="text"
+                          name="mother"
+                          value={editFormData.mother || ''}
+                          onChange={handleFormChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">子女IDs (逗号分隔)</label>
+                        <input
+                          type="text"
+                          name="children"
+                          value={editFormData._childrenString || ''}
+                          onChange={handleChildrenChange}
+                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                          placeholder="如：p003, p004"
+                        />
+                      </div>
+                    </div>
+                    <div className="mt-4">
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">备注</label>
+                      <textarea
+                        name="note"
+                        value={editFormData.note || ''}
+                        onChange={handleFormChange}
+                        rows={3}
+                        className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm p-2 dark:bg-gray-700 dark:border-gray-600"
+                      ></textarea>
+                    </div>
+                    <div className="mt-4">
+                      <button
+                        onClick={saveChanges}
+                        className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700"
+                      >
+                        保存修改
+                      </button>
+                      <button
+                        onClick={cancelEditing}
+                        className="ml-2 px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-center py-8 text-gray-500">
                 请点击左侧人物查看详情
               </div>
             )}
           </div>
         </div>
-      </main>
+      </div>
     </div>
   );
+
+  // 获取子女列表
+  ;
+
 }
