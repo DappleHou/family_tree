@@ -1,5 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
+import './globals.css';
 
 interface Person {
   id: string;
@@ -59,13 +60,112 @@ export default function Home() {
     note: '',
     setAsParent: 'false'
   });
+  
+  // 搜索状态管理
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<Person[]>([]);
+  const [showSearchResults, setShowSearchResults] = useState(false);
+  
+  // 图形展示状态管理
+  const [showMermaidChart, setShowMermaidChart] = useState(false);
+  const [mermaidChartCode, setMermaidChartCode] = useState('');
 
-  // 处理搜索
-  const handleSearch = (query: string) => {
+  // 初始化mermaid库
+  useEffect(() => {
+    const loadMermaid = async () => {
+      if (typeof window !== 'undefined' && showMermaidChart) {
+        try {
+          // 动态加载mermaid库
+          const { default: mermaid } = await import('mermaid');
+          
+          // 初始化mermaid
+          mermaid.initialize({
+            startOnLoad: true,
+            theme: 'default'
+          });
+          
+          // 渲染图表
+          mermaid.contentLoaded();
+        } catch (error) {
+          console.error('Failed to load mermaid:', error);
+        }
+      }
+    };
+    
+    loadMermaid();
+  }, [showMermaidChart]);
+  
+  // 处理搜索查询变化
+  const handleSearchQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const query = e.target.value;
+    setSearchQuery(query);
+    
+    if (!familyData || !query.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    
+    // 获取所有匹配的人物
+    const results = familyData.persons.filter(p => 
+      p.name.includes(query) || p.id.includes(query)
+    );
+    setSearchResults(results);
+    setShowSearchResults(true);
+  };
+
+  // 生成Mermaid图代码
+  const generateMermaidChart = (personId: string) => {
     if (!familyData) return;
-    const person = familyData.persons.find(p => p.name.includes(query) || p.id === query);
-    if (person) {
-      locatePerson(person.id);
+    
+    const person = familyData.persons.find(p => p.id === personId);
+    if (!person) return;
+    
+    let chartCode = 'graph TD\n';
+    
+    // 添加当前节点
+    chartCode += `    ${person.id}(${person.name})\n`;
+    
+    // 获取一级子节点
+    const children = getChildren(person.id);
+    
+    // 添加一级子节点和关系
+    children.forEach(child => {
+      chartCode += `    ${child.id}(${child.name})\n`;
+      chartCode += `    ${person.id} --> ${child.id}\n`;
+      
+      // 获取二级子节点（孙节点）
+      const grandchildren = getChildren(child.id);
+      
+      // 添加二级子节点和关系
+      grandchildren.forEach(grandchild => {
+        chartCode += `    ${grandchild.id}(${grandchild.name})\n`;
+        chartCode += `    ${child.id} --> ${grandchild.id}\n`;
+      });
+    });
+    
+    setMermaidChartCode(chartCode);
+    setShowMermaidChart(true);
+  };
+
+  // 处理图形展示按钮点击
+  const handleShowMermaidChart = () => {
+    if (selectedPerson) {
+      generateMermaidChart(selectedPerson.id);
+    }
+  };
+
+  // 处理搜索结果点击
+  const handleSearchResultClick = (person: Person) => {
+    locatePerson(person.id);
+    setSearchQuery(person.name);
+    setShowSearchResults(false);
+  };
+
+  // 处理搜索表单提交
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchResults.length > 0) {
+      handleSearchResultClick(searchResults[0]);
     }
   };
 
@@ -318,7 +418,7 @@ export default function Home() {
       gender: newNodeForm.gender,
       birth: newNodeForm.birth.trim() || null,
       death: newNodeForm.death.trim() || null,
-      father: isParent ? null : newNodeForm.father,
+      father: isParent ? null : selectedPerson.id, // 将新节点的father设为当前选中节点的id
       mother: isParent ? null : newNodeForm.mother,
       spouse: newNodeForm.spouse,
       children: isParent ? [selectedPerson.id] : children, // 如果是父节点，将当前选中节点设为子节点
@@ -476,7 +576,9 @@ export default function Home() {
           const updatedPerson = {
             ...person,
             father: nodesToDelete.includes(person.father || '') ? null : person.father,
-            mother: nodesToDelete.includes(person.mother || '') ? null : person.mother
+            mother: nodesToDelete.includes(person.mother || '') ? null : person.mother,
+            // 从children数组中删除所有被删除的节点ID
+            children: person.children ? person.children.filter(childId => !nodesToDelete.includes(childId)) : null
           };
           return updatedPerson;
         })
@@ -607,16 +709,41 @@ export default function Home() {
           <div className="md:w-1/2 bg-white dark:bg-gray-800 rounded-lg shadow-md p-4">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-2xl font-bold">家族成员</h2>
-              <input
-                type="text"
-                placeholder="搜索姓名或ID"
-                className="px-3 py-1 border border-gray-300 rounded-md dark:bg-gray-700 dark:border-gray-600"
-                onChange={(e) => handleSearch(e.target.value)}
-              />
+              <div className="relative">
+                <form onSubmit={handleSearchSubmit}>
+                  <input
+                    type="text"
+                    placeholder="搜索姓名或ID"
+                    className="px-3 py-1 border border-gray-300 rounded-md dark:bg-gray-700 dark:border-gray-600"
+                    value={searchQuery}
+                    onChange={handleSearchQueryChange}
+                    onFocus={() => setShowSearchResults(searchQuery.trim() !== '')}
+                    onBlur={() => setTimeout(() => setShowSearchResults(false), 200)}
+                  />
+                </form>
+                {showSearchResults && searchResults.length > 0 && (
+                  <div className="absolute right-0 mt-1 w-64 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md shadow-lg z-10">
+                    {searchResults.map(person => (
+                      <div
+                        key={person.id}
+                        className="px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-600 cursor-pointer"
+                        onClick={() => handleSearchResultClick(person)}
+                      >
+                        <div className="font-medium">{person.name}</div>
+                        <div className="text-xs text-gray-500 dark:text-gray-400">{person.id} - {person.gender === 'M' ? '男' : '女'}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             {familyData && familyData.persons.length > 0 ? (
               <div className="max-h-[calc(100vh-250px)] overflow-y-auto">
-                {renderFamilyTree(familyData.persons[0].id)}
+                {/* 找到所有根节点（没有父亲和母亲的人） */}
+                {familyData.persons
+                  .filter(person => person.father === null && person.mother === null)
+                  .map(rootPerson => renderFamilyTree(rootPerson.id))
+                }
               </div>
             ) : (
               <div className="text-center py-8 text-gray-500">
@@ -649,6 +776,12 @@ export default function Home() {
                       className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700"
                     >
                       {isAddingNode ? '取消添加' : '添加节点'}
+                    </button>
+                    <button
+                      onClick={handleShowMermaidChart}
+                      className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-purple-600 hover:bg-purple-700"
+                    >
+                      图形展示
                     </button>
                   </div>
                 </div>
@@ -884,6 +1017,30 @@ export default function Home() {
                         })()}
                       </div>
                     </div>
+
+                    {/* Mermaid图弹窗展示 */}
+                    {showMermaidChart && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+                        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+                          <div className="flex justify-between items-center p-4 border-b border-gray-300 dark:border-gray-700">
+                            <h3 className="text-xl font-bold text-gray-800 dark:text-white">图形展示</h3>
+                            <button
+                              onClick={() => setShowMermaidChart(false)}
+                              className="px-3 py-1 border border-gray-300 dark:border-gray-600 rounded-md text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700"
+                            >
+                              关闭
+                            </button>
+                          </div>
+                          <div className="p-6">
+                            <div
+                              id="mermaid-chart"
+                              className="bg-white dark:bg-gray-800 p-4 rounded-md shadow"
+                              dangerouslySetInnerHTML={{ __html: `<pre class="mermaid">${mermaidChartCode}</pre>` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
